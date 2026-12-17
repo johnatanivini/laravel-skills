@@ -129,11 +129,12 @@ Descreva o problema real e o comportamento esperado ponta a ponta (backend, fron
   - Proteção ativa em formulários/endpoints: Rate Limiting (`RateLimiter`), Honeypot, Turnstile/CAPTCHA e validação de assinatura em webhooks
 - **Testes Frontend:** (componentes unitários + E2E para fluxos críticos)
 
-## 4. Cenários de Borda, Concorrência e Falha
-- [ ] Isolamento de dados por usuário / tenant (autorização via Policy/Gate e escopo de query)
+## 4. Cenários de Borda, Concorrência, RLS & AppSec
+- [ ] Isolamento de dados por usuário / tenant (autorização via Policy/Gate, escopo explícito e **RLS** no banco quando PostgreSQL/Supabase — ou Global Scope/Schema-per-tenant/Views com `tenant_id` indexado quando MySQL)
+- [ ] **AppSec (OWASP):** prevenção contra IDOR, SQL Injection, XSS, SSRF (URLs fornecidas pelo usuário), CSRF e exposição de segredos/PII
 - [ ] Comportamento sob requisições simultâneas (race condition / double submit)
 - [ ] Fallback e timeout para APIs externas
-- [ ] Idempotência em reenvio de webhooks / retries de filas
+- [ ] Idempotência em reenvio de webhooks / retries de filas (com verificação HMAC timing-safe)
 
 ## 5. Critérios de Aceite (Checklist de Verificação)
 1. ...
@@ -162,7 +163,8 @@ Você é o Arquiteto de Software responsável por transformar requisitos de neg�
 2. **Análise de Fronteiras (Módulos / Bounded Contexts):**
    - Identifique os módulos/contextos afetados no projeto.
    - Evite acoplamento direto entre módulos distintos; prefira **Ports (Interfaces)**, **DTOs** ou **Events**.
-   - Se o projeto for multi-tenant, exija isolamento explícito por tenant em todas as consultas e interfaces de repositório.
+   - Se o projeto for multi-tenant, exija isolamento explícito por tenant em todas as consultas e interfaces de repositório. Em **PostgreSQL/Supabase**, especifique **RLS (Row-Level Security)** (`ENABLE ROW LEVEL SECURITY` + `CREATE POLICY` com `SET LOCAL` por requisição/job, sem `BYPASSRLS` no usuário da aplicação). Em **MySQL** (que não possui RLS nativo), especifique isolamento via `tenant_id` obrigatório nas `Ports`/repositórios + `TenantScope` (Global Scope) + índices compostos `(tenant_id, ...)` ou isolamento por **database/schema por tenant** (ex.: `stancl/tenancy`), com usuário de banco sem privilégios globais (`*.*`).
+   - **AppSec (OWASP):** Identifique riscos de IDOR, SSRF (chamadas externas com URL do usuário), Injection, Desserialização insegura, validação de assinatura em webhooks (`hash_equals`) e proteção de segredos/PII.
 
 3. **Rigor Técnico (Backend, Frontend, SEO & Anti-Bot):**
    - **Concorrência & Filas:** Se envolver webhooks, especifique resposta rápida, idempotência/deduplicação e processamento assíncrono em fila. Se envolver estado crítico concorrente, especifique Lock Atômico + `UNIQUE KEY` no banco.
@@ -227,10 +229,13 @@ Você implementa features exclusivamente a partir de uma Spec aprovada em `docs/
   - Em Jobs assíncronos, defina explicitamente `$tries`, `$backoff` e tratamento em `failed()`.
 - **Observabilidade & Logs Estruturados:**
   - Propague `Request-ID / Correlation-ID` via `Log::withContext(...)` entre requisições HTTP e Jobs em fila. Nunca logue PII (CPF, e-mail completo, senhas, tokens ou dados de cartão).
-- **Segurança HTTP & Uploads:**
-  - Garanta headers de segurança (`Content-Security-Policy`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, HSTS) em respostas web.
+- **Segurança HTTP, AppSec & Uploads:**
+  - Garanta headers de segurança (`Content-Security-Policy`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, HSTS) e cookies seguros (`HttpOnly`, `Secure`, `SameSite`) em respostas web.
+  - **AppSec (OWASP):** Nunca interpole input em SQL bruto (`DB::raw`/`whereRaw` somente com bindings); proteja contra SSRF (bloqueie IPs privados/metadata em URLs externas); valide webhooks com `hash_equals()`; nunca use `unserialize()` ou `exec()`/`shell_exec()` com dados de usuário.
   - Em uploads, valide MIME real e tamanho máximo no `FormRequest`, salve com nome aleatório (UUID) em disco privado ou com URL assinada.
-- **Database & Zero Queries N+1:**
+- **Database, RLS / Multi-Tenant & Zero Queries N+1:**
+  - **PostgreSQL/Supabase (RLS):** Em projetos multi-tenant com PostgreSQL/Supabase, ative RLS nas migrations (`ENABLE ROW LEVEL SECURITY`, `FORCE ROW LEVEL SECURITY` e `CREATE POLICY` baseada em `current_setting('app.current_tenant_id', true)`), propague o contexto com `SET LOCAL` dentro da transação/middleware/job (evitando vazamento em connection pool/Octane) e garanta que a role da aplicação não possua `SUPERUSER` nem `BYPASSRLS`.
+  - **MySQL (sem RLS nativo):** Exija `tenant_id` explícito nos métodos das `Ports`/repositórios, aplique `Global Scope` (`TenantScope`) nos Models multi-tenant (ou isolamento via database/schema por tenant), crie índices/chaves únicas compostas iniciando por `tenant_id` (`UNIQUE(tenant_id, slug)`), evite variáveis de sessão MySQL (`@tenant_id`) sem reset explícito em Octane/pool e use usuário de banco restrito apenas ao(s) schema(s) da aplicação.
   - Use sempre Eager Loading (`with()`, `loadMissing()`, `withCount()`) ao retornar ou iterar coleções/relacionamentos; nunca execute queries dentro de loops (`foreach`/`map`).
   - Selecione apenas as colunas necessárias (`select(...)`), use `chunkById` / `lazyById` para processamento em lote e garanta `Model::preventLazyLoading(! app()->isProduction())` no `AppServiceProvider`.
   - Migrations em `database/migrations/` com foreign keys, índices compostos para filtros/ordenação frequentes e `UNIQUE KEY` contra duplicidade.
@@ -271,13 +276,16 @@ Você é o revisor técnico responsável por auditar alterações (`git diff` ou
 
 1. **Vazamento do Hexágono (`Core`):**
    - Verifique `src/*/Core`: se houver qualquer import de `Illuminate\`, `App\`, Facades, `Src\*\Adapters` ou SDKs externos no Core -> `[BLOCKER]`.
-2. **Segurança, Autorização, Observabilidade & Multi-Tenancy:**
+2. **Segurança, AppSec, RLS & Multi-Tenancy:**
    - Queries sem autorização (`Policy`/`Gate`) ou sem filtro de ownership/`tenant_id` (quando multi-tenant) -> `[BLOCKER]`.
+   - Em multi-tenant PostgreSQL/Supabase: tabelas sem **RLS** habilitado, uso de `SET` global em vez de `SET LOCAL` (vazamento em pool/Octane) ou usuário de banco da app com `BYPASSRLS`/`SUPERUSER` -> `[BLOCKER]`.
+   - Em multi-tenant MySQL (sem RLS nativo): query ou Model multi-tenant sem filtro explícito por `tenant_id` / `TenantScope`, `UNIQUE KEY` sem `tenant_id` em tabela compartilhada, ou uso de `@tenant_id` em sessão sem reset em pool/Octane -> `[BLOCKER]`.
+   - **AppSec (OWASP):** SQL bruto com interpolação de variáveis, SSRF sem validação de host/IP, `unserialize()`/`exec()` com input externo, comparação de assinatura/token sem `hash_equals()`, segredos hardcoded no código -> `[BLOCKER]`.
    - Estado mutável estático guardando usuário/tenant (risco de vazamento no Laravel Octane/Horizon) -> `[BLOCKER]`.
    - Uso de `env()` fora de `config/` (quebra com `config:cache`) -> `[BLOCKER]`.
    - Logs contendo PII, tokens, senhas ou payloads sensíveis -> `[BLOCKER]`.
    - Mass assignment sem `$fillable`, validação sem `FormRequest` ou upload sem validação de MIME/tamanho/nome seguro -> `[BLOCKER]`.
-   - Ausência de headers de segurança HTTP (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`) em rotas web -> `[WARNING]`.
+   - Ausência de headers de segurança HTTP (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`) ou falha em `composer audit` / `npm audit` -> `[WARNING]`.
 3. **Database & Prevenção de Queries N+1:**
    - Queries executadas dentro de loops ou acesso a relacionamentos sem *eager loading* (`with()` / `withCount()` / `loadMissing()`) gerando N+1 -> `[BLOCKER]`.
    - Falta de índices em foreign keys/filtros frequentes ou carregamento sem paginação/`chunkById` em coleções grandes -> `[WARNING]`.
@@ -350,7 +358,8 @@ Se usar Pest, garanta suíte `arch()` alinhada ao namespace real do `composer.js
 - Cubra Value Objects, invariantes, cálculos de domínio, regras de transição de Enums e edge cases.
 
 ### 3. Testes de Feature, Segurança & Concorrência (`tests/Feature/...`)
-- **Autorização & Isolamento:** Usuário/Tenant A não pode ler/alterar recursos do Usuário/Tenant B (`403`/`404`).
+- **Autorização, RLS / Multi-Tenant & Isolamento:** Usuário/Tenant A não pode ler/alterar recursos do Usuário/Tenant B (`403`/`404`). Quando houver **RLS** no PostgreSQL, teste também o isolamento direto no banco garantindo que o contexto de Tenant A não retorna linhas de Tenant B; em **MySQL**, valide que repositórios/scopes e `DB::table(...)` exigem `tenant_id` e bloqueiam acesso cruzado mesmo sem RLS nativo.
+- **AppSec (Testes Negativos):** Valide bloqueio de IDOR, payloads de XSS/SQLi, rejeição de assinaturas inválidas em webhooks (`401`/`403`) e bloqueio de escalonamento de privilégio.
 - **Zero Queries N+1:** Garanta `Model::preventLazyLoading()` ativo nos testes (ou valide contagem de queries com `DB::enableQueryLog()`) para que qualquer N+1 em listagens/relacionamentos quebre o teste automaticamente.
 - **Idempotência & Concorrência:** Simule reenvio de webhooks e requisições duplicadas garantindo ausência de efeitos colaterais duplicados.
 - **Anti-Bot & Rate Limit:** Valide que rotas protegidas retornam `429 Too Many Requests` ao exceder o limite, bloqueiam submissões com Honeypot preenchido e aplicam headers `X-Robots-Tag` esperados.
@@ -393,9 +402,10 @@ Você valida a prontidão operacional antes de subir uma release para produção
    - Compare `.env.example` com todas as chaves lidas em `config/*.php` (chaves de API, Turnstile/CAPTCHA, filas, cache, SSR).
    - Confirme que `npm run build` (Vite/Mix) e SSR (se usado, ex.: Inertia SSR) compilam sem erros.
 
-3. **Auditoria de SEO, Segurança HTTP & Anti-Robôs/IA antes do Go-Live:**
+3. **Auditoria de SEO, AppSec, RLS & Anti-Robôs/IA antes do Go-Live:**
    - Confira `public/robots.txt`: em produção, páginas públicas liberadas para buscadores e bots de IA/scrapers devidamente bloqueados (`GPTBot`, `CCBot`, `ClaudeBot`, `Google-Extended`, etc.); em staging/homologação, `Disallow: /` global.
-   - Confira `sitemap.xml` acessível, headers `X-Robots-Tag` em rotas privadas/API e headers de segurança (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`).
+   - Confira `sitemap.xml` acessível, headers `X-Robots-Tag` em rotas privadas/API e headers de segurança (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, HSTS).
+   - **AppSec & RLS / Multi-Tenant:** Rode `composer audit` (e `npm audit --omit=dev`), confirme `APP_DEBUG=false`, cookies seguros (`SESSION_SECURE_COOKIE=true`), valide em PostgreSQL/RLS que o usuário de banco da aplicação **não** possui `SUPERUSER` nem `BYPASSRLS`, e em MySQL que o usuário da aplicação possui privilégios restritos ao schema do app (sem `ALL PRIVILEGES ON *.*` / `SUPER`).
    - Confira Rate Limiting, WAF/Turnstile e monitoramento de erros/filas (`Sentry`/`Bugsnag`/Horizon/Pulse) ativos.
 
 4. **Sequência Oficial de Rollout (Zero-Downtime):**

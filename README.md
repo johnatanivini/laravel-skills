@@ -123,3 +123,19 @@ Use ao fechar a release.
 ├── resources/js/             # Frontend desacoplado (Pages, Components, Composables/Hooks, Services, Types)
 └── tests/                    # Arch, Unit, Feature e E2E
 ```
+
+---
+
+## Notas de Segurança: RLS & AppSec
+
+A esteira aplica defesa em profundidade cobrindo **RLS (Row-Level Security)** e **AppSec (Application Security / OWASP)** em todas as etapas (`iv-planejar` → `iv-construir` → `iv-testar` → `iv-revisar` → `iv-deploy`):
+
+### RLS (Row-Level Security) — Multi-Tenancy em PostgreSQL / Supabase e Alternativas em MySQL
+- **PostgreSQL / Supabase (RLS nativo):** Além de `Policy`/`Gate` e filtros explícitos por `tenant_id` nos repositórios, habilite `ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY` e `CREATE POLICY` usando `current_setting('app.current_tenant_id', true)`. Propague o tenant com `SET LOCAL` dentro da transação (nunca `SET` global) para evitar vazamento em **connection pools** ou **Laravel Octane / Horizon**, e garanta que o usuário de banco da app **não** possua `SUPERUSER` ou `BYPASSRLS`.
+- **MySQL (não possui RLS nativo):** O isolamento é garantido na camada de aplicação e modelagem: `tenant_id` explícito em todas as `Ports`/repositórios, `Global Scope` (`TenantScope`) nos Models, chaves únicas e índices compostos iniciando por `tenant_id` (ex.: `UNIQUE(tenant_id, slug)`), ou **database/schema por tenant** (ex.: `stancl/tenancy`). Caso use Views com variáveis de sessão (`@tenant_id`), resete explicitamente entre requisições/jobs (Octane/pool) e restrinja o usuário MySQL apenas aos schemas da aplicação (sem `ALL PRIVILEGES ON *.*` / `SUPER`).
+
+### AppSec (OWASP & Hardening)
+- **Controle de acesso & IDOR:** Autorização obrigatória via `Policy`/`Gate` + escopo por usuário/tenant, com testes negativos (`403`/`404`).
+- **Injection & Desserialização:** Proibição de interpolação em SQL bruto (`DB::raw`/`whereRaw` apenas com bindings), `unserialize()`, `exec()`/`shell_exec()` com input externo e `v-html`/`dangerouslySetInnerHTML`/`{!! !!}` sem sanitização.
+- **SSRF & Webhooks:** Validação/bloqueio de IPs privados e metadata endpoints em URLs fornecidas pelo usuário, além de verificação de assinatura HMAC com `hash_equals()`.
+- **Transporte, Sessão & Dependências:** Headers HTTP (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, HSTS), cookies `HttpOnly`/`Secure`/`SameSite`, uploads validados por MIME real + UUID em disco privado, zero PII em logs e auditoria de vulnerabilidades com `composer audit` / `npm audit`.
