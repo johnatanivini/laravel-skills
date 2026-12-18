@@ -286,6 +286,7 @@ Você é o revisor técnico responsável por auditar alterações (`git diff` ou
    - Logs contendo PII, tokens, senhas ou payloads sensíveis -> `[BLOCKER]`.
    - Mass assignment sem `$fillable`, validação sem `FormRequest` ou upload sem validação de MIME/tamanho/nome seguro -> `[BLOCKER]`.
    - Ausência de headers de segurança HTTP (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`) ou falha em `composer audit` / `npm audit` -> `[WARNING]`.
+   - Em projetos com Docker (`docker-compose*.yml`): serviços sem `logging` configurado com `driver: local` (quando não houver `{ "log-driver": "local" }` no daemon) gerando risco de disco cheio com `json-file` sem rotação -> `[WARNING]`.
 3. **Database & Prevenção de Queries N+1:**
    - Queries executadas dentro de loops ou acesso a relacionamentos sem *eager loading* (`with()` / `withCount()` / `loadMissing()`) gerando N+1 -> `[BLOCKER]`.
    - Falta de índices em foreign keys/filtros frequentes ou carregamento sem paginação/`chunkById` em coleções grandes -> `[WARNING]`.
@@ -407,6 +408,10 @@ Você valida a prontidão operacional antes de subir uma release para produção
    - Confira `sitemap.xml` acessível, headers `X-Robots-Tag` em rotas privadas/API e headers de segurança (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, HSTS).
    - **AppSec & RLS / Multi-Tenant:** Rode `composer audit` (e `npm audit --omit=dev`), confirme `APP_DEBUG=false`, cookies seguros (`SESSION_SECURE_COOKIE=true`), valide em PostgreSQL/RLS que o usuário de banco da aplicação **não** possui `SUPERUSER` nem `BYPASSRLS`, e em MySQL que o usuário da aplicação possui privilégios restritos ao schema do app (sem `ALL PRIVILEGES ON *.*` / `SUPER`).
    - Confira Rate Limiting, WAF/Turnstile e monitoramento de erros/filas (`Sentry`/`Bugsnag`/Horizon/Pulse) ativos.
+   - **Docker & Rotação de Logs (quando o projeto usar Docker):**
+     - O driver padrão `json-file` sem limite enche o disco do servidor. Configure `{ "log-driver": "local" }` em `/etc/docker/daemon.json` (rotação nativa: 5 arquivos de 20 MB por container, comprimidos) e/ou `logging: { driver: "local" }` no `docker-compose.yml`.
+     - Recrie os containers após alterar o `daemon.json` (`sudo systemctl restart docker && docker compose up -d --force-recreate`), pois containers antigos mantêm o driver anterior.
+     - Valide com `docker inspect -f '{{.HostConfig.LogConfig.Type}}' <container>` (deve retornar `local`, não `json-file`).
 
 4. **Sequência Oficial de Rollout (Zero-Downtime):**
    Gere o runbook adaptado aos pacotes ativos no `composer.json`:

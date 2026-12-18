@@ -139,3 +139,20 @@ A esteira aplica defesa em profundidade cobrindo **RLS (Row-Level Security)** e 
 - **Injection & Desserialização:** Proibição de interpolação em SQL bruto (`DB::raw`/`whereRaw` apenas com bindings), `unserialize()`, `exec()`/`shell_exec()` com input externo e `v-html`/`dangerouslySetInnerHTML`/`{!! !!}` sem sanitização.
 - **SSRF & Webhooks:** Validação/bloqueio de IPs privados e metadata endpoints em URLs fornecidas pelo usuário, além de verificação de assinatura HMAC com `hash_equals()`.
 - **Transporte, Sessão & Dependências:** Headers HTTP (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, HSTS), cookies `HttpOnly`/`Secure`/`SameSite`, uploads validados por MIME real + UUID em disco privado, zero PII em logs e auditoria de vulnerabilidades com `composer audit` / `npm audit`.
+
+### Docker & Logs (`log-driver: local`)
+Quando o projeto rodar em Docker, evite o driver padrão `json-file` sem rotação (ele cresce indefinidamente e enche o disco do servidor):
+
+1. **Troque para o driver `local`** em `/etc/docker/daemon.json` (rotação nativa: 5 arquivos de 20 MB por container, comprimidos):
+   ```json
+   { "log-driver": "local" }
+   ```
+   *(Opcionalmente, defina `logging: { driver: "local" }` por serviço no `docker-compose.yml`.)*
+2. **Recrie os containers** (a nova configuração só vale para containers criados depois; os antigos seguem sem limite):
+   ```bash
+   sudo systemctl restart docker && docker compose up -d --force-recreate
+   ```
+3. **Confira o que ficou** (deve retornar `local`, não `json-file`):
+   ```bash
+   docker inspect -f '{{.HostConfig.LogConfig.Type}}' app
+   ```
